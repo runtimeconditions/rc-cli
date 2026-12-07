@@ -1,0 +1,237 @@
+name: Bump Go profiler
+
+# Opens one pull request that moves the linked Go profiler to the newest
+# go-rc-profiler release: go.mod, go.sum and distribution/components.lock.yaml.
+# It checks for a release every three hours and can be run by hand with a tag.
+# All runs use the branch automation/bump-go-profiler, so there is never more than
+# one bump pull request: a newer release replaces the one that is open. When it
+# merges, tag-go-profiler-bump.yml tags the next patch release of rc.
+#
+# It uses only the default GITHUB_TOKEN, so the repository setting "Allow GitHub
+# Actions to create and approve pull requests" must be on. A push with that token
+# does not start CI, so the workflow starts ci.yml on the branch itself. The token
+# cannot push changes to workflow files, so an open pull request is updated on its
+# own base and never moved onto a newer main.
+#
+# The branch is rewritten only while it has nothing but the bump commit. Once a
+# maintainer pushes a fix to it, the workflow leaves it alone and comments when a
+# newer release comes out. Closing the pull request without merging skips that
+# release; a newer one opens a new pull request.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'go-rc-profiler release tag, such as v0.10.0 (empty: the newest release)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-go-profiler
+  cancel-in-progress: false
+
+env:
+  BRANCH: automation/bump-go-profiler
+  BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+
+jobs:
+  bump:
+    # Forks do not run the scheduled check.
+    if: github.event_name != 'schedule' || github.repository == 'runtimeconditions/rc-cli'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      # An open bump pull request decides where the new commit goes. While its branch has only
+      # the bump commit, the new commit replaces it on the same base; its version is the floor,
+      # so an older release never replaces it.
+      - name: Read the open bump pull request
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          base=$(git rev-parse origin/main)
+          if [[ -n "$number" ]]; then
+            git fetch --quiet origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+            version=$(git show "origin/$BRANCH:distribution/components.lock.yaml" | sed -n '/^goProfiler:/,/^[^ ]/s/^  version: //p')
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            others=$(git log --format='%ae' "origin/$BRANCH" --not origin/main | grep -vxF "$BOT_EMAIL" || true)
+            if [[ -n "$others" ]]; then
+              echo "manual=true" >> "$GITHUB_OUTPUT"
+            else
+              base=$(git merge-base "origin/$BRANCH" origin/main)
+            fi
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "main=$(sed -n '/^goProfiler:/,/^[^ ]/s/^  version: //p' distribution/components.lock.yaml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bump-python"
+          "$RUNNER_TEMP/bump-python/bin/python" -m pip install --disable-pip-version-check PyYAML==6.0.3
+
+      # Decided against main, so a bump that main already has is never proposed again.
+      - name: Find the release to bump to
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FLOOR: ${{ steps.branch.outputs.version }}
+        run: |
+          args=()
+          if [[ -n "$INPUT_TAG" ]]; then args+=(--tag "$INPUT_TAG"); else args+=(--latest); fi
+          if [[ -n "$FLOOR" ]]; then args+=(--floor "$FLOOR"); fi
+          "$RUNNER_TEMP/bump-python/bin/python" scripts/bump-go-profiler.py --decide-only "${args[@]}"
+
+      - name: Check whether the open pull request already has it
+        id: needed
+        if: steps.release.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          FLOOR: ${{ steps.branch.outputs.version }}
+        run: |
+          if [[ "$VERSION" == "$FLOOR" ]]; then
+            echo "The open pull request already moves the Go profiler to $VERSION." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "bump=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Leave a pull request with commits pushed by hand
+        if: steps.needed.outputs.bump == 'true' && steps.branch.outputs.manual == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.branch.outputs.number }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          marker="<!-- bump-go-profiler $VERSION -->"
+          if ! gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments[].body' | grep -qF "$marker"; then
+            gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "go-rc-profiler $VERSION is out. This branch has commits pushed by hand, so the workflow did not move it to $VERSION. Merge or close this pull request to get a bump to $VERSION.
+          $marker"
+          fi
+          echo "Pull request #$NUMBER has commits pushed by hand; left it alone." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Skip a release whose pull request was closed
+        id: declined
+        if: steps.needed.outputs.bump == 'true' && steps.branch.outputs.number == '' && inputs.tag == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          declined=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state closed --limit 200 --json title,mergedAt \
+            | jq --arg title "Bump the Go profiler to $VERSION" '[.[] | select(.title == $title and .mergedAt == null)] | length')
+          if [[ "$declined" != 0 ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "The pull request for $VERSION was closed without merging, so $VERSION is skipped. Run this workflow by hand with the tag to propose it again." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Update the component lock
+        id: lock
+        if: steps.needed.outputs.bump == 'true' && steps.branch.outputs.manual != 'true' && steps.declined.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.branch.outputs.base }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          git switch --quiet --detach "$BASE"
+          "$RUNNER_TEMP/bump-python/bin/python" scripts/bump-go-profiler.py --tag "$VERSION"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.lock.outputs.changed == 'true'
+        with:
+          go-version: '1.26.5'
+          cache: false
+
+      # go get and go mod tidy only resolve modules; nothing from the new release runs here.
+      # CI on the pull request builds and tests it.
+      - name: Update go.mod and go.sum
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.lock.outputs.version }}
+          COMMIT: ${{ steps.lock.outputs.commit }}
+        run: |
+          module=github.com/runtimeconditions/go-rc-profiler
+          go get "$module@$VERSION"
+          go mod tidy
+          linked=$(go list -m -f '{{.Version}}' "$module")
+          if [[ "$linked" != "$VERSION" ]]; then
+            echo "go.mod links $module $linked, the lock has $VERSION" >&2
+            exit 1
+          fi
+          origin=$(go mod download -json "$module@$VERSION" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("Origin", {}).get("Hash", ""))')
+          if [[ -n "$origin" && "$origin" != "$COMMIT" ]]; then
+            echo "$module@$VERSION comes from commit $origin, the tag points at $COMMIT" >&2
+            exit 1
+          fi
+
+      - name: Open or update the pull request
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.branch.outputs.number }}
+          PREVIOUS: ${{ steps.lock.outputs.previous }}
+          VERSION: ${{ steps.lock.outputs.version }}
+          COMMIT: ${{ steps.lock.outputs.commit }}
+        run: |
+          title="Bump the Go profiler to $VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email "$BOT_EMAIL"
+          git add go.mod go.sum distribution/components.lock.yaml
+          git commit --quiet -s -m "$title" -m "go-rc-profiler $PREVIOUS -> $VERSION ($COMMIT)."
+
+          if [[ -n "$NUMBER" ]] && git diff --quiet "origin/$BRANCH" HEAD -- go.mod go.sum distribution/components.lock.yaml; then
+            # Leave the pull request alone when it already has this bump, so the scheduled run
+            # does not restart its CI or dismiss reviews.
+            echo "Pull request #$NUMBER already moves the Go profiler to $VERSION." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          body=$(cat <<EOF
+          Moves the linked Go profiler from $PREVIOUS to [$VERSION](https://github.com/runtimeconditions/go-rc-profiler/releases/tag/$VERSION) (commit $COMMIT).
+
+          - **go.mod** and **go.sum** link the new version. The module comes from the commit the tag points at.
+          - **distribution/components.lock.yaml** has the new version, commit and release archives. Each archive matches the release's checksums.txt, and the executable hashes come from the extracted archives.
+          - The release is built against the same core profile schema as before.
+
+          The bump workflow opened this pull request and started CI on it. It replaces the bump commit when a newer release comes out, until someone pushes a commit to the branch. If the build needs changes in rc, push them to this branch. To run CI again, use **Actions → CI → Run workflow** on this branch.
+
+          When this merges, the merge commit is tagged as the next patch release of rc and published. That release includes everything merged to main since the last release; if main has changes that need a minor or major version, release those by hand first or hold this pull request. Closing it without merging skips $VERSION.
+          EOF
+          )
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [[ -z "$NUMBER" ]]; then
+            # A branch left from an earlier pull request is replaced, not rewritten: the new
+            # branch starts from main, and the token may not push the workflow files main
+            # changed since that branch was made.
+            git push --quiet "$remote" --delete "$BRANCH" 2>/dev/null || true
+          fi
+          git push --force "$remote" "HEAD:refs/heads/$BRANCH"
+          if [[ -n "$NUMBER" ]]; then
+            gh pr edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            echo "Updated pull request #$NUMBER to $VERSION." >> "$GITHUB_STEP_SUMMARY"
+          else
+            if ! gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --title "$title" --body "$body"; then
+              echo 'Could not open the pull request. Turn on "Allow GitHub Actions to create and approve pull requests" in Settings → Actions → General.' >&2
+              exit 1
+            fi
+            echo "Opened a pull request for $VERSION." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # A push with GITHUB_TOKEN does not start CI, so start it on the branch.
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"

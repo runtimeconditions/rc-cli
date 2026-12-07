@@ -1,0 +1,74 @@
+name: Tag Go profiler bump
+
+# When a pull request from bump-go-profiler.yml merges, tags the merge commit with
+# the next patch version of rc and starts release.yml on that tag. A tag pushed with
+# the default GITHUB_TOKEN does not start release.yml by itself, so this workflow
+# starts it. release.yml then publishes rc and updates Homebrew and the Linux packages.
+#
+# Run it by hand to tag main when a merged bump was not tagged, for example because
+# this run failed. It does nothing when the latest release already links the Go
+# profiler that main links. If the tag exists but its release is missing, run
+# release.yml by hand on the tag.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.pull_request.merged
+        && github.event.pull_request.head.ref == 'automation/bump-go-profiler'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+    # In the job, not the workflow: other pull requests closing must not replace a pending run.
+    concurrency:
+      group: tag-go-profiler-bump
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag the next patch release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGED: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          target="${MERGED:-$(git rev-parse origin/main)}"
+          git merge-base --is-ancestor "$target" origin/main
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | head -n 1)
+          if [[ -z "$latest" ]]; then
+            echo 'no release tag to count from' >&2
+            exit 1
+          fi
+          linked() { git show "$1:distribution/components.lock.yaml" | sed -n '/^goProfiler:/,/^[^ ]/s/^  version: //p'; }
+          profiler=$(linked "$target")
+          if [[ "$profiler" == "$(linked "$latest")" ]]; then
+            echo "$latest already links go-rc-profiler $profiler; nothing to release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git tag --points-at "$target" | grep -q .; then
+            echo "$target is already tagged; nothing to release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<<"${latest#v}"
+          next="v$major.$minor.$((patch + 1))"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$next" "$target" -m "rc $next: link go-rc-profiler $profiler"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$next"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$next"
+          echo "Tagged $next on $target (go-rc-profiler $profiler) and started release.yml on it." >> "$GITHUB_STEP_SUMMARY"

@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Run on a tag. tag-go-profiler-bump.yml starts it this way, because a tag pushed with
+  # the default GITHUB_TOKEN does not start workflows.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,6 +16,7 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

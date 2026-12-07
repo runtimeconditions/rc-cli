@@ -63,3 +63,36 @@ CI builds with Go 1.26.5 and tests workload analysis with Go 1.25.0. Releases ar
 - Update `README.md` / `docs/` alongside any command, flag, or output change
 - Keep error messages actionable: name the missing prerequisite and how to install it
 - Don't commit generated bindings, profiles, or other CI outputs
+
+## Go profiler updates
+
+rc links the Go profiler, so a new go-rc-profiler release reaches users only through a new rc
+release. This is automated, and starts only when go-rc-profiler publishes a release: merges to
+its main branch alone change nothing here.
+
+1. `bump-go-profiler.yml` checks every three hours for a newer go-rc-profiler release (the
+   highest `vMAJOR.MINOR.PATCH`; prereleases are ignored). It can also be run by hand with a tag.
+2. It checks the release archives against the release's `checksums.txt`, updates `go.mod`,
+   `go.sum` and `distribution/components.lock.yaml`, opens a pull request from the
+   `automation/bump-go-profiler` branch, and starts CI on it. There is only ever one such pull
+   request: a newer release replaces its commit. If rc needs changes for the new profiler, push
+   them to that branch; the workflow then stops changing it.
+3. When that pull request merges, `tag-go-profiler-bump.yml` tags the merge commit with the next
+   patch version and starts `release.yml` on the tag. The release includes everything merged to
+   main since the last one, so if main has changes that need a minor or major version, release
+   those by hand first or hold the pull request.
+
+To skip a release, close its pull request without merging; the next release opens a new one, and
+running the workflow by hand with the tag proposes the skipped one again. A release built against
+another core profile schema is not bumped automatically, because rc's core schema version changes
+with it; the workflow fails and says so.
+
+The workflows use only the default `GITHUB_TOKEN`, so no secret is needed. Two things follow:
+
+- **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**
+  must be on, or the pull request cannot be opened.
+- A push or tag made with `GITHUB_TOKEN` does not start other workflows, so the workflows start
+  `ci.yml` and `release.yml` themselves. To run CI on the bump branch again, use
+  **Actions → CI → Run workflow** on it. If a merged bump was not tagged, run
+  `tag-go-profiler-bump.yml` by hand; if a tag has no release, run `release.yml` by hand on the
+  tag.
