@@ -12,9 +12,10 @@ not care which:
 - **Python:** `brew install runtimeconditions/tools/rc-profiler-python`, or
   `pipx install runtimeconditions-profiler` or `uv tool install runtimeconditions-profiler`. It
   reads the binding packages from the workload's virtual environment, not its own (see below).
-- **Rust:** `cargo install --locked --git https://github.com/runtimeconditions/rust-rc-profiler`
-  (Rust 1.100 or newer). It puts `rc-profiler-rust` in cargo's `bin` directory, usually
-  `~/.cargo/bin`, which must be on `PATH`.
+- **Rust:** `brew install runtimeconditions/tools/rc-profiler-rust`,
+  `apt install rc-profiler-rust`, or `dnf`/`yum install rc-profiler-rust`. With Rust 1.100 or
+  newer, `cargo install --locked runtimeconditions-rust-profiler` also works; it puts
+  `rc-profiler-rust` in cargo's `bin` directory, usually `~/.cargo/bin`, which must be on `PATH`.
 
 | Command | Purpose |
 | --- | --- |

@@ -183,7 +183,7 @@ func TestPluginsListReportsEveryStatus(t *testing.T) {
 		ready[1].Path != "/usr/bin/rc-profiler-typescript" || ready[1].Origin != "path" ||
 		ready[2].Language != "java" || ready[2].Status != "missing" ||
 		ready[3].Language != "python" || ready[3].Status != "missing" ||
-		ready[4].Language != "rust" || ready[4].Status != "missing" || !strings.Contains(ready[4].Detail, "cargo install --locked --git") {
+		ready[4].Language != "rust" || ready[4].Status != "missing" || !strings.Contains(ready[4].Detail, "brew install runtimeconditions/tools/rc-profiler-rust") {
 		t.Fatalf("%+v", ready)
 	}
 	java := byLanguage(read(deps(&fakeRunner{version: javaVersion}, "rc-profiler-java")), "java")
@@ -377,7 +377,8 @@ func TestRustAddOnThatIsNotInstalledSaysHowToGetIt(t *testing.T) {
 	runner := &fakeRunner{}
 	code, _, errOut := run(t, deps(runner, "cargo"), "profile", "rust", "verify-bindings")
 	if code != 1 || strings.Count(errOut, "rc:") != 1 || !strings.Contains(errOut, "Rust profiler is not installed") ||
-		!strings.Contains(errOut, "cargo install --locked --git https://github.com/runtimeconditions/rust-rc-profiler") ||
+		!strings.Contains(errOut, "brew install runtimeconditions/tools/rc-profiler-rust") ||
+		!strings.Contains(errOut, "cargo install --locked runtimeconditions-rust-profiler") ||
 		!strings.Contains(errOut, "RC_RUST_PROFILER") || strings.Contains(errOut, "Usage:") {
 		t.Fatalf("code=%d %q", code, errOut)
 	}
@@ -397,7 +398,7 @@ func TestRustAddOnThatCannotDescribeItselfIsNotBlamedOnCargo(t *testing.T) {
 func TestRustAddOnForAnotherCoreSchemaIsNotRun(t *testing.T) {
 	runner := &fakeRunner{version: `{"name":"rc-profiler-rust","version":"0.1.0","coreSchemas":["0.3.0"]}`}
 	code, _, errOut := run(t, deps(runner, "rc-profiler-rust"), "profile", "rust", "generate")
-	if code != 1 || !strings.Contains(errOut, "targets 0.4.0") || !strings.Contains(errOut, "cargo install --locked --git") || len(runner.calls) != 0 {
+	if code != 1 || !strings.Contains(errOut, "targets 0.4.0") || !strings.Contains(errOut, "brew install runtimeconditions/tools/rc-profiler-rust") || len(runner.calls) != 0 {
 		t.Fatalf("code=%d %q calls=%+v", code, errOut, runner.calls)
 	}
 }

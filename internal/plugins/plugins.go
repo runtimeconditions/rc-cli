@@ -77,7 +77,7 @@ var Rust = Language{
 	Display:     "Rust",
 	Executables: []string{"rc-profiler-rust"},
 	OverrideEnv: "RC_RUST_PROFILER",
-	InstallHint: "cargo install --locked --git https://github.com/runtimeconditions/rust-rc-profiler",
+	InstallHint: "brew install runtimeconditions/tools/rc-profiler-rust, or cargo install --locked runtimeconditions-rust-profiler",
 }
 
 // Languages returns the optional languages rc supports.
